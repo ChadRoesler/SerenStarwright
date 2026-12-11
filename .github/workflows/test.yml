@@ -95,6 +95,9 @@ jobs:
       - name: the observatory card receives ripples - enabled, run as the installer
         run: bash SerenStarwright/services/tests/test-observatory-ripple.sh
 
+      - name: the observatory card for one box and no cluster - loopback, a token, the ledger named
+        run: bash SerenStarwright/services/tests/test-observatory-box.sh
+
       - name: the lodestar card routes ripples - a node, local, or nothing
         run: bash SerenStarwright/services/tests/test-lodestar-ripple.sh
 

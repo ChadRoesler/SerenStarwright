@@ -385,12 +385,19 @@ LEGACY_SWITCHES = {"corp", "pypi", "mcp", "vector", "stagehand", "service", "gen
 # service only widens by the flags it actually declares. Loci and Memory are
 # the widest cards at three (mcp + vector + service, mcp + st + service);
 # Theatre draws two.
-INLINE_FLAGS = ["mcp", "vector", "st", "stagehand", "service"]
+# `just-this-box` is the Observatory's, and a role like stagehand: a node of a
+# cluster (on the LAN, for a Lodestar to find) or one box looking after itself
+# (loopback, for its own Updates tab). The wrong answer is either a management
+# port open to an office network or a node Lodestar cannot see, so it is asked
+# in the open.
+INLINE_FLAGS = ["mcp", "vector", "st", "stagehand", "just-this-box", "service"]
 
 # What an inline checkbox reads as, where the flag name alone is jargon, and
 # the tooltip that says why you would tick it.
-INLINE_LABELS = {"st": "st+torch"}
+INLINE_LABELS = {"st": "st+torch", "just-this-box": "just this box"}
 INLINE_TIPS = {
+    "just-this-box": "No cluster: reachable from this machine only, with a token made for it. Its Updates "
+                     "tab keeps the services here up to date. Leave it off on a node Lodestar should see.",
     "st": "sentence-transformers and torch, for a storage.embedding_model you name. "
           "Not needed for the default embedder (ONNX, no torch); heavy on a Nano.",
 }
@@ -1541,7 +1548,9 @@ def prefill_reinstall(selected: list[str], svcs: dict[str, ServiceDef], per_serv
             if v in (None, "", False):
                 continue
             cfg[flag] = True if v is True or (svc.is_switch(flag) and v) else v
-        if rec.config and "host" in svc.flags and "host" not in cfg:
+        # ...but not over "just this box", which is the reason it says loopback:
+        # copied into the host box, unticking it would leave it loopback.
+        if rec.config and "host" in svc.flags and "host" not in cfg and not (rec.options or {}).get("just-this-box"):
             h = config_value(rec.config, "server", "host")
             if h and h != svc.default_host:
                 cfg["host"] = h
@@ -1571,6 +1580,12 @@ def inherited_options(records: list[InstalledRecord]) -> dict:
     known = [r for r in records if r.os_service or not r.derived]
     if known and all(r.autostart for r in known):
         out["service"] = True
+    # Everything here listens on loopback and says so: a box with no cluster,
+    # and an Observatory joining it is for this box. Read from the configs; the
+    # record's host is where to connect, and says 127.0.0.1 either way.
+    hosts = [config_value(r.config, "server", "host") if r.config else "" for r in records]
+    if hosts and all(h in LOOPBACK_HOSTS for h in hosts):
+        out["just-this-box"] = True
     # The prefix MOST of them share, not only one they all share. One
     # set, 26 Sept: four venvs were <root><instance> and Margin, installed
     # earlier with a trailing dash typed on the root, was <root>-<instance>.
@@ -2637,6 +2652,8 @@ class SelectScreen(Screen):
                 flags = self.app.svc_map[n].flags                          # type: ignore[attr-defined]
                 if self.app.inherited.get("service") and "service" in flags:   # type: ignore[attr-defined]
                     cfg.setdefault("service", True)
+                if self.app.inherited.get("just-this-box") and "just-this-box" in flags:   # type: ignore[attr-defined]
+                    cfg.setdefault("just-this-box", True)
                 if self.app.inherited.get("venv") and "venv" in flags and cfg.get("instance"):   # type: ignore[attr-defined]
                     cfg.setdefault("venv", self.app.inherited["venv"])     # type: ignore[attr-defined]
             self.app.push_screen(ConfigScreen())
@@ -2965,6 +2982,9 @@ class ConfigScreen(Screen):
                 said.append("corporate TLS")
             if inh.get("service"):
                 said.append("autostart")
+            if inh.get("just-this-box") and any(
+                    "just-this-box" in self.app.svc_map[n].flags for n in self.app.selected):   # type: ignore[attr-defined]
+                said.append("just this box (they all listen on loopback)")
             if inh.get("venv"):
                 self.query_one("#u-venv", Input).value = inh["venv"]
                 said.append(f"venv {inh['venv']}" + (

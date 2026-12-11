@@ -102,6 +102,18 @@ it behaves exactly as it always did.
 
 ---
 
+## One box, no cluster
+
+A work computer with a Memory and a Loci on it does not need a Lodestar to stay
+up to date. Add the Observatory and tick **just this box** on its row (it is
+already ticked when everything the setup has listens on loopback): it listens on
+this machine only, makes itself a token, and its viewer's **Updates** tab keeps
+the services beside it current. From a shell it is `--just-this-box`
+(`-JustThisBox`). Behind a proxy, tick corporate TLS too. Leave it off on a node
+a Lodestar should see.
+
+---
+
 ## Node preparation
 
 ```bash

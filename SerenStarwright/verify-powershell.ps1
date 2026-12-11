@@ -994,6 +994,89 @@ if (-not $pyExe) {
     }
 }
 
+# -- the observatory card: one box, no cluster (9 Dec 2026) -------------------
+# A work computer: loopback and not the office network, a token made once and
+# kept, PyPI and not GitHub, and the install ledger named - as LocalSystem its
+# ~ is SYSTEM's and every service read as "not upgradable". The REAL card
+# against the stubbed lib, with a scratch profile.
+Section "observatory card: just this box"
+if (-not $pyExe) {
+    Note "no working python on PATH - skipping. Not a failure."
+} else {
+    $obsTmp = Join-Path ([System.IO.Path]::GetTempPath()) ("sw-obs-" + [Guid]::NewGuid().ToString("N"))
+    $obsCard = Join-Path $obsTmp "services\powershell\seren-observatory-setup.ps1"
+    New-Item -ItemType Directory -Force -Path (Split-Path $obsCard), (Join-Path $obsTmp "services\lib"),
+        (Join-Path $obsTmp "pkg\seren_observatory\viewer\ui"), (Join-Path $obsTmp "home") | Out-Null
+    Copy-Item (Join-Path $ScriptDir "services\powershell\seren-observatory-setup.ps1") $obsCard
+    Copy-Item (Join-Path $ScriptDir "services\lib\seren-keep-config.py") (Join-Path $obsTmp "services\lib\seren-keep-config.py")
+    [System.IO.File]::WriteAllText((Join-Path $obsTmp "pkg\seren_observatory\__init__.py"), "")
+    [System.IO.File]::WriteAllText((Join-Path $obsTmp "pkg\seren_observatory\viewer\ui\body.html"), "")
+    $realLib = Join-Path $ScriptDir "services\lib\seren-install-lib.ps1"
+    # Resolve-Wheel says what it was asked for: a Repo is GitHub.
+    $stubLib = ". '$realLib'`n" +
+               "function Find-Python { @{ Exe = '$pyExe'; Args = @() } }`n" +
+               "function Resolve-Wheel { param(`$Wheel, `$Ref, `$Repo, `$Package, `$Local) Write-Host `"FROM [`$Repo] [`$Ref]`"; @{ Src = 'stub'; Cleanup = `$false } }`n" +
+               "function Create-Venv { '$pyExe' }`n" +
+               "function Install-Package { param(`$Vpy, `$WheelSrc, `$Extras, `$Label) Write-Host `"PIP [`$Extras]`" }`n"
+    [System.IO.File]::WriteAllText((Join-Path $obsTmp "services\lib\seren-install-lib.ps1"), $stubLib)
+    $oldPyPath = $env:PYTHONPATH; $oldProfile = $env:USERPROFILE
+    $obsHome = Join-Path $obsTmp "home"
+    $obsLedger = Join-Path $obsTmp "ledger"
+    $obsRoot = Join-Path $obsTmp "root"
+    function Install-Obs([string[]] $CardArgs, [string] $AppDir) {
+        $argList = @("-NoProfile", "-ExecutionPolicy", "Bypass", "-File", $obsCard) + $CardArgs
+        $prevEap = $ErrorActionPreference; $ErrorActionPreference = "Continue"
+        $env:PYTHONPATH = Join-Path $obsTmp "pkg"; $env:USERPROFILE = $obsHome; $env:SEREN_INSTALLED_DIR = $obsLedger
+        try { $out = & (Get-Process -Id $PID).Path @argList 2>&1 | Out-String; $rc = $LASTEXITCODE } finally {
+            $env:PYTHONPATH = $oldPyPath; $env:USERPROFILE = $oldProfile
+            Remove-Item Env:SEREN_INSTALLED_DIR -ErrorAction SilentlyContinue
+            $ErrorActionPreference = $prevEap
+        }
+        $cfg = Join-Path $AppDir "seren-observatory.yaml"
+        $text = if (Test-Path $cfg) { [System.IO.File]::ReadAllText($cfg) } else { "" }
+        return @{ Rc = $rc; Out = $out; Cfg = $text }
+    }
+    function Read-ObsToken([string] $Path) {
+        if (-not (Test-Path $Path)) { return "" }
+        return [string] ([System.IO.File]::ReadAllText($Path) | ConvertFrom-Json).observatory_token
+    }
+    $rootApp = Join-Path $obsRoot "apps\observatory"; $rootSecret = Join-Path $obsRoot "stores\observatory\secrets.json"
+    try {
+        $a = Install-Obs @("-Root", $obsRoot) $rootApp
+        if ($a.Rc -eq 0 -and $a.Cfg -match "host: 0\.0\.0\.0" -and -not (Test-Path $rootSecret)) {
+            Good "a node, as before: on the LAN, no token made" } else { Bad "plain install wrong (rc=$($a.Rc)): $($a.Cfg)"; Note $a.Out }
+        if ($a.Out -match "FROM \[\] \[\]") { Good "...from PyPI" } else { Bad "a plain install went to GitHub: $($a.Out)" }
+        if ($a.Cfg -match [regex]::Escape("installed_dir: '$obsLedger'")) { Good "...and the install ledger is named" } else { Bad "no installed_dir: $($a.Cfg)" }
+        $r = Install-Obs @("-Root", $obsRoot, "-Ref", "v9.9.9") $rootApp
+        if ($r.Out -match "FROM \[ChadRoesler/SerenObservatory\] \[v9\.9\.9\]") { Good "-Ref still goes to its GitHub release" } else { Bad "-Ref wrong: $($r.Out)" }
+
+        Remove-Item -Recurse -Force $obsRoot
+        $b = Install-Obs @("-Root", $obsRoot, "-JustThisBox", "-Corp") $rootApp
+        $tok = Read-ObsToken $rootSecret
+        if ($b.Rc -eq 0 -and $b.Cfg -match "host: 127\.0\.0\.1" -and $tok.Length -ge 32) {
+            Good "-JustThisBox: loopback, with a token" } else { Bad "just this box wrong (rc=$($b.Rc), token '$tok'): $($b.Cfg)"; Note $b.Out }
+        if ($b.Out -match "http://127\.0\.0\.1:7777/viewer" -and $b.Out -notmatch "FAILS CLOSED") { Good "...it says where the Updates tab is" } else { Bad "banner wrong: $($b.Out)" }
+        if ($b.Out -match "PIP \[\[corp\]\]" -and $b.Cfg -match "tls:\s+trust_system_store: true") { Good "-Corp: the extra, and the OS trust store" } else { Bad "corp wrong: $($b.Cfg)" }
+        $rec = [System.IO.File]::ReadAllText((Join-Path $obsLedger "seren-observatory.json")) | ConvertFrom-Json
+        if ($rec.options.'just-this-box' -eq $true -and $rec.extras.corp -eq $true) { Good "...and the record remembers both" } else { Bad "record wrong: $($rec | ConvertTo-Json -Depth 4)" }
+
+        $c = Install-Obs @("-Root", $obsRoot, "-JustThisBox", "-ObsHost", "0.0.0.0") $rootApp
+        if ($c.Rc -eq 0 -and (Read-ObsToken $rootSecret) -eq $tok) { Good "a reinstall keeps the token" } else { Bad "the token changed (rc=$($c.Rc))" }
+        if ($c.Cfg -match "host: 127\.0\.0\.1" -and $c.Out -match "-ObsHost 0\.0\.0\.0 is not used") { Good "...and loopback beats -ObsHost, out loud" } else { Bad "-ObsHost won: $($c.Cfg)" }
+
+        $d = Install-Obs @("-LocalSystem", "-JustThisBox") (Join-Path $obsHome "seren-observatory")
+        $want = @("secrets_path: '$obsHome\.seren\secrets.json'", "manifests_dir: '$obsHome\.seren\services'", "installed_dir: '$obsLedger'")
+        $gone = @($want | Where-Object { $d.Cfg -notmatch [regex]::Escape($_) })
+        if ($d.Rc -eq 0 -and $gone.Count -eq 0) { Good "LocalSystem with no root: every folder named, none left to SYSTEM's profile" } else { Bad "LocalSystem (rc=$($d.Rc)) is missing $($gone -join '; '): $($d.Cfg)"; Note $d.Out }
+    } catch {
+        Bad "observatory section threw: $($_.Exception.Message)"
+    } finally {
+        $env:PYTHONPATH = $oldPyPath; $env:USERPROFILE = $oldProfile
+        Remove-Item Env:SEREN_INSTALLED_DIR -ErrorAction SilentlyContinue
+        Remove-Item -Recurse -Force $obsTmp -ErrorAction SilentlyContinue
+    }
+}
+
 # -- summary ------------------------------------------------------------------
 Write-Host ""
 Write-Host "=========================================="

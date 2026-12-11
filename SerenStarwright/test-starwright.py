@@ -1895,6 +1895,76 @@ async def test_reinstall_starts_from_what_is_installed() -> None:
         shutil.rmtree(home, ignore_errors=True)
 
 
+async def test_just_this_box() -> None:
+    """An Observatory for one box and no cluster (9 Dec 2026, a work
+    computer): a check box in the open, ticked for him where everything it
+    joins already listens on loopback, and never on a node."""
+    print("\n== Just this box")
+    services, problems = sw.discover()
+    svcs = {x.name: x for x in services}
+    obs = svcs.get("seren-observatory")
+    if obs is None or "just-this-box" not in obs.flags:
+        check(False, "the observatory card takes --just-this-box")
+        return
+    check(obs.is_switch("just-this-box") and "just-this-box" not in obs.advanced_flags,
+          "a check box on its row, not buried in Configure")
+    check("corp" in obs.flags, "and it takes --corp, so the universal box reaches it")
+    cmd = " ".join(sw.build_command(obs, {"just-this-box": True}, {"corp": True}))
+    check(("-JustThisBox" in cmd and "-Corp" in cmd) if sw.IS_WINDOWS else
+          ("--just-this-box" in cmd and "--corp" in cmd), f"both reach the card: {cmd[-60:]}")
+
+    import tempfile
+    with tempfile.TemporaryDirectory() as td:
+        home = Path(td)
+
+        def rec(name, host, **kw):
+            d = home / f"{name}-{len(list(home.iterdir()))}"
+            d.mkdir()
+            (d / f"{name}.yaml").write_text(f"server:\n  host: {host}\n  port: 7420\n")
+            return sw.InstalledRecord(service=name, host="127.0.0.1", port=7420, config=str(d / f"{name}.yaml"),
+                                      app_dir=str(d), source="pypi", autostart=True, **kw)
+
+        mem, loci = rec("seren-memory", "127.0.0.1"), rec("seren-loci", '"localhost"   # mine')
+        check(sw.inherited_options([mem, loci]).get("just-this-box") is True, "all on loopback: it is for this box")
+        check("just-this-box" not in sw.inherited_options([mem, rec("seren-margin", "0.0.0.0")]),
+              "one of them on the LAN: not assumed")
+        check("just-this-box" not in sw.inherited_options([sw.InstalledRecord(service="seren-memory", host="127.0.0.1")]),
+              "a record's connect address alone proves nothing")
+        check("just-this-box" not in sw.inherited_options([]), "nothing here to go by (a fresh node): not assumed")
+
+        # Reinstalled, it comes back ticked; its loopback host is not copied
+        # into the host box, or unticking it would leave it loopback.
+        was = rec("seren-observatory", "127.0.0.1", options={"just-this-box": True})
+        per = {"seren-observatory": {}}
+        sw.prefill_reinstall(["seren-observatory"], svcs, per, [was])
+        check(per["seren-observatory"].get("just-this-box") is True and "host" not in per["seren-observatory"],
+              f"a reinstall remembers it, and not as a host: {per['seren-observatory']}")
+        lone = rec("seren-observatory", "127.0.0.1")
+        per = {"seren-observatory": {}}
+        sw.prefill_reinstall(["seren-observatory"], svcs, per, [lone])
+        check(per["seren-observatory"].get("host") == "127.0.0.1", "one bound to loopback by hand keeps its host")
+
+        app = sw.StarwrightApp(services, problems, installed=[mem, loci])
+        app.selected = ["seren-observatory"]
+        app.per_service = {"seren-observatory": {"just-this-box": True}}
+        app.inherited = sw.inherited_options([mem, loci])
+        async with app.run_test(size=(80, 40)) as pilot:
+            app.push_screen(sw.ConfigScreen())
+            await pilot.pause()
+            box = app.screen.query_one("#f-seren-observatory-just-this-box", Checkbox)
+            check(box.value is True and str(box.label) == "just this box", f"ticked, and it says what it is: {box.label}")
+            check("loopback" in str(box.tooltip) or "this machine only" in str(box.tooltip), "its tooltip says what that means")
+            check("just this box" in widget_text(app.screen.query_one("#cfg-inherited", Static)),
+                  "the form says why it is ticked")
+            btn = app.screen.query_one("#adv-seren-observatory", Button)
+            check(btn.region.right <= 80, f"Configure is still on an 80-column screen: {btn.region}")
+            box.value = False
+            await pilot.pause()
+            app.screen._collect()
+            off = " ".join(sw.build_command(obs, app.per_service["seren-observatory"], {}))
+            check("ust" not in off.split("seren-observatory-setup")[1], f"unticked, it is a node again: {off[-40:]}")
+
+
 async def test_local_wheelhouse_option() -> None:
     """The universal options screen offers the dev wheelhouse once, and it
     beats both the release tag and the PyPI box when filled in."""
@@ -2094,6 +2164,7 @@ async def main() -> int:
     await test_record_found_modal()
     await test_installed_dependency_is_used_not_reinstalled()
     await test_nothing_asked_that_the_box_knows()
+    await test_just_this_box()
     await test_reinstall_starts_from_what_is_installed()
     await test_reinstall_reads_the_config_before_the_last_flags()
     await test_switches_are_check_boxes()

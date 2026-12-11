@@ -11,6 +11,9 @@
 #    powershell -ExecutionPolicy Bypass -File .\seren-observatory-setup.ps1 -Wheel .\seren_observatory-0.1.0-py3-none-any.whl
 #    powershell -ExecutionPolicy Bypass -File .\seren-observatory-setup.ps1 -Local D:\work\project\.dev-wheelhouse   # dev builds from seren-dev-publish.ps1
 #    powershell -ExecutionPolicy Bypass -File .\seren-observatory-setup.ps1 -NoUpdates  # turn update checking off
+#    powershell -ExecutionPolicy Bypass -File .\seren-observatory-setup.ps1 -JustThisBox -Service
+#                          # no cluster: loopback only, with a token, to keep this box's own
+#                          # services up to date (the viewer's Updates tab). -Corp behind a proxy.
 # ══════════════════════════════════════════════════════════════════════════
 #>
 [CmdletBinding()]
@@ -22,9 +25,14 @@ param(
   [string] $Wheel     = "",
   [string] $Local     = "",
   [string] $Ref       = "",
-  [string] $Repo      = "ChadRoesler/SerenObservatory",
+  [string] $Repo      = "",
   [switch] $Service,
   [switch] $NoUpdates,
+  # One box and no cluster: bind loopback whatever -ObsHost says, and make a
+  # token when there is none (without one the Updates tab can look and not touch).
+  [switch] $JustThisBox,
+  # Behind an intercepting proxy: the OS trust store, for pip and for the service.
+  [switch] $Corp,
   # Receive ripples: a hippocampus on another node wakes the model on THIS box
   # (POST /api/v1/system/ripple). The command runs as -RippleRunAs, default
   # you - a LocalSystem Observatory borrows your logged-on session.
@@ -101,6 +109,12 @@ $VenvDir = $layout.Venv
 $AppDir  = $layout.App
 $CfgPath = "$AppDir\seren-observatory.yaml"
 $global:Instance = $Instance
+if ($JustThisBox) {
+  if ($PSBoundParameters.ContainsKey("ObsHost") -and $ObsHost -notin @("127.0.0.1", "localhost", "::1")) {
+    Warn "-JustThisBox binds 127.0.0.1, so -ObsHost $ObsHost is not used."
+  }
+  $ObsHost = "127.0.0.1"
+}
 if ($Instance -and $Port -eq 7777) {
   Warn "Instance '$Instance' uses default port 7777 - may collide."
 }
@@ -113,14 +127,17 @@ Write-Host "==========================================" -ForegroundColor Green
 $pyInfo = Find-Python
 $global:pyInfo = $pyInfo
 
-# -- 2. resolve wheel (observatory uses -Repo by default, not PyPI) ------------
+# -- 2. resolve wheel (PyPI unless told otherwise, like every other card: this
+#    one used to go to GitHub whatever was asked, which a box that cannot reach
+#    GitHub could not install from) -------------------------------------------
+if ($Ref -and -not $Repo) { $Repo = "ChadRoesler/SerenObservatory" }
 $wr = Resolve-Wheel -Wheel $Wheel -Local $Local -Ref $Ref -Repo $Repo -Package "seren-observatory"
 
-# -- 3. venv + install (no extras) ---------------------------------------------
+# -- 3. venv + install ---------------------------------------------------------
 $vpy = Create-Venv -VenvDir $VenvDir -PyExe $pyInfo.Exe -PyArgs $pyInfo.Args
-$Mcp = $false; $Corp = $false  # observatory has no extras
-$extras = Get-Extras-Suffix
-Install-Package -Vpy $vpy -WheelSrc $wr.Src -Extras $extras -Label ""
+$Mcp = $false
+$extras = Get-Extras-Suffix -Corp:$Corp
+Install-Package -Vpy $vpy -WheelSrc $wr.Src -Extras $extras -Label $(if ($Corp) { " (+ truststore)" } else { "" })
 if ($wr.Cleanup) { Remove-Item -Force $wr.Src -ErrorAction SilentlyContinue }
 
 # -- 4. sanity check -----------------------------------------------------------
@@ -133,11 +150,31 @@ if (Test-Path $CfgPath) {
   $bak = "$CfgPath.bak.$([DateTimeOffset]::UtcNow.ToUnixTimeSeconds())"
   Copy-Item $CfgPath $bak; (Get-Item $bak).LastWriteTime = Get-Date   # its own time: Copy-Item keeps the config's, and keep-config reads a backup's age from it; Warn "Backed up to $(Split-Path $bak -Leaf)"
 }
+# The token goes where the observatory reads it: ~/.seren/secrets.json. Under
+# an install root it lives in the root's store and the config names it
+# (server.secrets_path): a second cluster's observatory on this box has its
+# own, and nothing depends on whose profile the service runs in.
+$SecretsFile = Join-Path $env:USERPROFILE ".seren\secrets.json"
+if ($layout.Data) { $SecretsFile = Join-Path $layout.Data "secrets.json" }
+if ($JustThisBox -and -not $Token -and -not $GenToken) {
+  $had = ""
+  if (Test-Path $SecretsFile) { try { $had = [string] (Get-Content $SecretsFile -Raw | ConvertFrom-Json).observatory_token } catch { $had = "" } }
+  if ($had) { Ok "Keeping the token already in $SecretsFile" } else { $GenToken = [switch] $true }
+}
 if ($GenToken) { $Token = & $vpy -c "import secrets; print(secrets.token_urlsafe(32))" }
 # Under a root the config also names the roster, <root>\manifests - the same
 # key the Linux card writes, where the Linux service core puts each install's
 # service manifests. Without it a second install's Observatory on this box
-# reads the shared ~/.seren/services. No root: neither key, the defaults stand.
+# reads the shared ~/.seren/services. No root: neither key, the defaults stand -
+# except as LocalSystem, whose ~ is SYSTEM's: there the defaults are folders
+# nothing was ever written to, so both are named.
+# installed_dir always: the install ledger is in THIS profile, and an
+# Observatory running as anyone else found no records and could upgrade nothing.
+$ledgerDir = if ($env:SEREN_INSTALLED_DIR) { $env:SEREN_INSTALLED_DIR } else { Join-Path $env:USERPROFILE ".seren\installed" }
+$systemLines = if ($LocalSystem -and -not $layout.Root) {
+  "`n  secrets_path: '$SecretsFile'`n  manifests_dir: '$(Join-Path $env:USERPROFILE ".seren\services")'"
+} else { "" }
+$tlsBlock = if ($Corp) { "`ntls:`n  trust_system_store: true" } else { "" }
 @"
 # SerenObservatory config - generated by seren-observatory-setup.ps1
 # The bearer TOKEN is NOT here - it's a safety interlock in
@@ -145,19 +182,15 @@ if ($GenToken) { $Token = & $vpy -c "import secrets; print(secrets.token_urlsafe
 # installer when -Token / -GenToken is given.
 server:
   host: $ObsHost
-  port: $Port$(if ($layout.Data) { "`n  secrets_path: '$($layout.Data)\secrets.json'" })$(if ($layout.Root) { "`n  manifests_dir: '$($layout.Root)\manifests'" })
+  port: $Port$(if ($layout.Data) { "`n  secrets_path: '$($layout.Data)\secrets.json'" })$(if ($layout.Root) { "`n  manifests_dir: '$($layout.Root)\manifests'" })$systemLines
+  installed_dir: '$ledgerDir'
+$tlsBlock
 "@ | Write-SerenTextFile -Path $CfgPath
 Ok "Config written"
 
-# The token goes where the observatory reads it: ~/.seren/secrets.json. There
-# was no way to provide one from this card before, and no seren-secrets tool
-# exists, so a Windows observatory always failed closed on its management
+# There was no way to provide a token from this card before, and no seren-secrets
+# tool exists, so a Windows observatory always failed closed on its management
 # endpoints. Merged into the file if one is already there.
-$SecretsFile = Join-Path $env:USERPROFILE ".seren\secrets.json"
-# Under an install root the token lives in the root's store and the config
-# names it (server.secrets_path): a second cluster's observatory on this box
-# has its own, and nothing depends on whose profile the service runs in.
-if ($layout.Data) { $SecretsFile = Join-Path $layout.Data "secrets.json" }
 if ($Token) {
   $secretsDir = Split-Path $SecretsFile -Parent
   New-Item -ItemType Directory -Force -Path $secretsDir | Out-Null
@@ -238,9 +271,14 @@ if (-not $Service) {
   Write-Host "  Start it:        $launcher" -ForegroundColor Blue
 }
 Write-Host "  Ping:            http://${connectHost}:$Port/api/v1/system/ping" -ForegroundColor Blue
+if ($JustThisBox) {
+  Write-Host "  Updates:         http://${connectHost}:$Port/viewer   (the Updates tab; this box only)" -ForegroundColor Blue
+}
 Write-Host ""
 if ($Token) {
   Write-Host "  Bearer token:    $Token   (in $SecretsFile)" -ForegroundColor Yellow
+} elseif ($JustThisBox) {
+  Write-Host "  Bearer token:    the one already in $SecretsFile" -ForegroundColor Yellow
 } else {
   Write-Host "  No token: the observatory FAILS CLOSED on start/stop/reboot until one exists." -ForegroundColor Yellow
   Write-Host "  Re-run with -GenToken, or write $SecretsFile as {`"observatory_token`": `"...`"}" -ForegroundColor Yellow
